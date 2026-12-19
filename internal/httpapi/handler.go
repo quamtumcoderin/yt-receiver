@@ -7,15 +7,18 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"yt-receiver/internal/browser"
+
+	"yt-receiver/internal/playback"
 	"yt-receiver/internal/youtube"
 )
 
 const maxBodySize = 4 << 10
 
 type apiResponse struct {
-	Status string `json:"status,omitempty"`
-	Error  string `json:"error,omitempty"`
+	Status  string         `json:"status,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Item    *playback.Item `json:"item,omitempty"`
+	Removed int            `json:"removed,omitempty"`
 }
 
 type playRequest struct {
@@ -23,13 +26,13 @@ type playRequest struct {
 }
 
 type Handler struct {
-	opener browser.Opener
-	logger *slog.Logger
+	manager *playback.Manager
+	logger  *slog.Logger
 }
 
 func NewHandler(
 	token string,
-	opener browser.Opener,
+	manager *playback.Manager,
 	logger *slog.Logger,
 ) http.Handler {
 	if logger == nil {
@@ -37,8 +40,8 @@ func NewHandler(
 	}
 
 	h := &Handler{
-		opener: opener,
-		logger: logger,
+		manager: manager,
+		logger:  logger,
 	}
 
 	mux := http.NewServeMux()
@@ -48,6 +51,21 @@ func NewHandler(
 	mux.Handle(
 		"POST /api/v1/play",
 		requireBearer(token, http.HandlerFunc(h.play)),
+	)
+
+	mux.Handle(
+		"GET /api/v1/playback",
+		requireBearer(token, http.HandlerFunc(h.playbackState)),
+	)
+
+	mux.Handle(
+		"POST /api/v1/playback/next",
+		requireBearer(token, http.HandlerFunc(h.next)),
+	)
+
+	mux.Handle(
+		"DELETE /api/v1/playback/queue",
+		requireBearer(token, http.HandlerFunc(h.clearQueue)),
 	)
 
 	return mux
@@ -66,7 +84,9 @@ func (h *Handler) play(
 	w http.ResponseWriter,
 	r *http.Request,
 ) {
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	mediaType, _, err := mime.ParseMediaType(
+		r.Header.Get("Content-Type"),
+	)
 
 	if err != nil || mediaType != "application/json" {
 		writeJSON(w, http.StatusUnsupportedMediaType, apiResponse{
@@ -101,6 +121,7 @@ func (h *Handler) play(
 			writeJSON(w, http.StatusRequestEntityTooLarge, apiResponse{
 				Error: "request_body_too_large",
 			})
+			return
 		}
 
 		writeJSON(w, http.StatusBadRequest, apiResponse{
@@ -118,25 +139,98 @@ func (h *Handler) play(
 		return
 	}
 
-	if err := h.opener.Open(validURL); err != nil {
+	item, err := h.manager.Enqueue(validURL)
+
+	if errors.Is(err, playback.ErrQueueFull) {
+		writeJSON(w, http.StatusTooManyRequests, apiResponse{
+			Error: "queue_full",
+		})
+		return
+	}
+
+	if err != nil {
 		h.logger.Error(
-			"browser launch failed",
+			"could not enqueue video",
 			"error", err,
 		)
 
 		writeJSON(w, http.StatusInternalServerError, apiResponse{
-			Error: "browser_launch_failed",
+			Error: "playback_operation_failed",
+			Item:  &item,
 		})
 		return
 	}
 
 	h.logger.Info(
-		"YouTube URL sent to browser",
+		"video added to playback manager",
+		"item_id", item.ID,
+		"status", item.Status,
 		"remote_addr", r.RemoteAddr,
 	)
 
 	writeJSON(w, http.StatusAccepted, apiResponse{
-		Status: "opening",
+		Status: string(item.Status),
+		Item:   &item,
+	})
+}
+
+func (h *Handler) playbackState(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	snapshot := h.manager.Snapshot()
+
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func (h *Handler) next(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	item, err := h.manager.Next()
+
+	if errors.Is(err, playback.ErrQueueEmpty) {
+		writeJSON(w, http.StatusConflict, apiResponse{
+			Error: "queue_empty",
+		})
+		return
+	}
+
+	if err != nil {
+		h.logger.Error(
+			"could not advance playback",
+			"error", err,
+		)
+
+		writeJSON(w, http.StatusInternalServerError, apiResponse{
+			Error: "playback_operation_failed",
+			Item:  item,
+		})
+		return
+	}
+
+	if item == nil {
+		writeJSON(w, http.StatusOK, apiResponse{
+			Status: "idle",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, apiResponse{
+		Status: string(item.Status),
+		Item:   item,
+	})
+}
+
+func (h *Handler) clearQueue(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	removed := h.manager.ClearQueue()
+
+	writeJSON(w, http.StatusOK, apiResponse{
+		Status:  "cleared",
+		Removed: removed,
 	})
 }
 
@@ -149,9 +243,13 @@ func isBodyTooLarge(err error) bool {
 func writeJSON(
 	w http.ResponseWriter,
 	status int,
-	payload apiResponse,
+	payload any,
 ) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set(
+		"Content-Type",
+		"application/json; charset=utf-8",
+	)
+
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 

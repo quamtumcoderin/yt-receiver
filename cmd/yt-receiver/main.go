@@ -12,9 +12,11 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
 	"yt-receiver/internal/browser"
 	"yt-receiver/internal/config"
 	"yt-receiver/internal/httpapi"
+	"yt-receiver/internal/playback"
 )
 
 func main() {
@@ -26,9 +28,12 @@ func main() {
 
 func run() error {
 	logger := slog.New(
-		slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-			Level: slog.LevelInfo,
-		}),
+		slog.NewTextHandler(
+			os.Stdout,
+			&slog.HandlerOptions{
+				Level: slog.LevelInfo,
+			},
+		),
 	)
 
 	cfg, err := config.Load()
@@ -49,10 +54,25 @@ func run() error {
 		logger,
 	)
 
+	manager, err := playback.NewManager(
+		opener,
+		playback.Options{
+			MaxQueue:   100,
+			MaxHistory: 50,
+		},
+	)
+
+	if err != nil {
+		return fmt.Errorf(
+			"playback initialization failed: %w",
+			err,
+		)
+	}
+
 	server := httpapi.NewServer(
 		cfg.Addr,
 		cfg.Token,
-		opener,
+		manager,
 		logger,
 	)
 
@@ -73,7 +93,11 @@ func run() error {
 
 	go func() {
 		if cfg.TLSCertFile != "" {
-			serverErrors <- server.ServeTLS(listener, cfg.TLSCertFile, cfg.TLSKeyFile)
+			serverErrors <- server.ServeTLS(
+				listener,
+				cfg.TLSCertFile,
+				cfg.TLSKeyFile,
+			)
 			return
 		}
 
@@ -113,12 +137,18 @@ func run() error {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			_ = server.Close()
 
-			return fmt.Errorf("graceful shutdown failed: %w", err)
+			return fmt.Errorf(
+				"graceful shutdown failed: %w",
+				err,
+			)
 		}
 
 		if err := <-serverErrors; err != nil &&
 			!errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("HTTP server shutdown error: %w", err)
+			return fmt.Errorf(
+				"HTTP server shutdown error: %w",
+				err,
+			)
 		}
 
 		logger.Info("receiver stopped successfully")

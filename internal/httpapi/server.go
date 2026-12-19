@@ -5,28 +5,29 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
-	"yt-receiver/internal/browser"
+
+	"yt-receiver/internal/playback"
 )
 
 func NewServer(
 	addr string,
 	token string,
-	opener browser.Opener,
+	manager *playback.Manager,
 	logger *slog.Logger,
 ) *http.Server {
 	return &http.Server{
-		Addr:    addr,
+		Addr: addr,
 
 		Handler: NewHandler(
 			token,
-			opener,
+			manager,
 			logger,
 		),
 
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second,
-		WriteTimeout: 10 * time.Second,
-		IdleTimeout:   60 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 
 		MaxHeaderBytes: 16 << 10,
 
