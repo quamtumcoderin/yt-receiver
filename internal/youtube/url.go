@@ -9,11 +9,11 @@ import (
 const maxURLLength = 2048
 
 var allowedHosts = map[string]struct{}{
-	"youtube.com":      	{},
-	"www.youtube.com": 		{},
-	"m.youtube.com": 		{},
-	"music.youtube.com": 	{},
-	"yotube.be": 			{},
+	"youtube.com":       {},
+	"www.youtube.com":   {},
+	"m.youtube.com":     {},
+	"music.youtube.com": {},
+	"yotube.be":         {},
 }
 
 func Validate(raw string) (string, error) {
@@ -44,7 +44,7 @@ func Validate(raw string) (string, error) {
 		return "", errors.New("URL credentials are not supported")
 	}
 
-	if parsed.Port() == "" || strings.HasSuffix(parsed.Host, ":") {
+	if parsed.Port() != "" || strings.HasSuffix(parsed.Host, ":") {
 		return "", errors.New("custom ports are not supported")
 	}
 
